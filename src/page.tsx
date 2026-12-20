@@ -1,6 +1,18 @@
+import { defaults, type Session } from "./WorkoutMode";
+import Documents from "./Documents";
+import { days, compress } from "./exercises";
+import BulkExercises from "./BulkExercises";
 import { doc, setDoc, deleteDoc, type Firestore } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
+  Bookmark,
+  Handshake,
+  Eye,
+  EyeOff,
+  Settings,
+  FileText,
+  ListChecks,
+  ShoppingBasket,
   LayoutGrid,
   Dumbbell,
   Apple,
@@ -24,48 +36,108 @@ const tabs = [
     "Wealth",
     "Expenses",
     "Reminders",
+    "Personal",
+    "Groceries",
+    "Documents",
+    "Bookmarks",
+    "Collab Tracker",
   ],
-  icons = [LayoutGrid, Dumbbell, Apple, ChartNoAxesCombined, Wallet, Bell],
-  nouns = ["", "exercise", "item", "SIP", "expense", "reminder"];
-const days = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split(
-  " ",
-);
-const cash = (n: number) =>
-  "₹" + (n / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
-const sum = (a: any[]) =>
-  cash(a.reduce((n, r) => n + Math.round(r.amount * 100), 0));
+  icons = [
+    LayoutGrid,
+    Dumbbell,
+    Apple,
+    ChartNoAxesCombined,
+    Wallet,
+    Bell,
+    ListChecks,
+    ShoppingBasket,
+    FileText,
+    Bookmark,
+    Handshake,
+  ],
+  nouns = [
+    "",
+    "exercise",
+    "item",
+    "SIP",
+    "expense",
+    "reminder",
+    "personal item",
+    "grocery item",
+    "PDF",
+    "bookmark",
+    "collab",
+  ];
+function webURL(value: string) {
+  try {
+    const url = new URL(value);
+    return ["https:", "http:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+const privacyKey = "lifeos-hide-amounts";
+function maskPreference() {
+  try {
+    return localStorage.getItem(privacyKey) === "true";
+  } catch {
+    return true;
+  }
+}
 const ym = (d: Date) =>
   d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 const fmt = (d: Date, o: any) => d.toLocaleDateString("en-GB", o);
-async function compress(f: File) {
-  const img = new Image(),
-    url = URL.createObjectURL(f);
-  try {
-    img.src = url;
-    await img.decode();
-    const c = document.createElement("canvas"),
-      ratio = Math.min(1, 880 / Math.max(img.width, img.height));
-    c.width = img.width * ratio;
-    c.height = img.height * ratio;
-    c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-    for (const quality of [0.82, 0.65, 0.45, 0.28]) {
-      const jpg = c.toDataURL("image/jpeg", quality);
-      if (jpg.length < 850000) return jpg;
-    }
-    throw Error("Image too large");
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
 export default function Page({
   db,
   rows,
   logout,
+  launchError,
+  startWorkout,
+  status,
 }: {
   db: Firestore;
   rows: any[];
+  launchError?: string;
+  startWorkout: (session: Session) => void;
+  status: string;
   logout: () => void;
 }) {
+  const [masked, mask] = useState(maskPreference);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === privacyKey) mask(maskPreference());
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  function togglePrivacy() {
+    mask(!masked);
+    try {
+      localStorage.setItem(privacyKey, String(!masked));
+    } catch {
+      err("Privacy preference could not be saved on this device.");
+    }
+  }
+  const privacyButton = (
+    <button type="button" className="privacy" onClick={togglePrivacy}>
+      {masked ? <Eye size={18} /> : <EyeOff size={18} />}
+      {masked ? "Show amounts" : "Hide amounts"}
+    </button>
+  );
+  const cash = (n: number) =>
+    masked
+      ? "₹••••"
+      : "₹" + (n / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const sum = (a: any[]) =>
+    cash(a.reduce((n, r) => n + Math.round(r.amount * 100), 0));
+
+  const hidden: number[] =
+    rows.find((r) => r.id === "module-visibility" && r.k === 11)?.hidden ?? [];
+  const visible = (i: number) => i === 0 || !hidden.includes(i);
+  const [settings, configure] = useState<number[] | null>(null);
+  const [query, search] = useState("");
+  const [addingPdf, addPdf] = useState(false);
+  const [bulk, showBulk] = useState(false);
   const ready = true;
   const [tab, go] = useState(0),
     [edit, open] = useState<any>(),
@@ -83,6 +155,14 @@ export default function Page({
       window.removeEventListener("focus", refresh);
     };
   }, []);
+  useEffect(() => {
+    if (hidden.includes(tab) && tab !== 0) {
+      go(0);
+      open(null);
+      showBulk(false);
+      addPdf(false);
+    }
+  }, [tab, hidden]);
   if (!now) return <main>Opening LifeOS…</main>;
   const next = ym(new Date(now.getFullYear(), now.getMonth() + 1, 1)),
     period = tab === 4 && month ? month : next;
@@ -111,9 +191,48 @@ export default function Page({
     late = rem.filter(
       (x) => new Date(x.at).getTime() + 60000 <= now.getTime(),
     ).length;
-  const add = (k: number) => open({ k, month: period, done: false });
+  const sips = visible(3) ? items(3) : [];
+  const forecast = (
+    <div className="forecast">
+      <div>Forecast · {label}</div>
+      <dl>
+        <div>
+          <dt>Expenses</dt>
+          <dd>{sum(expenses)}</dd>
+        </div>
+        {visible(3) && (
+          <div>
+            <dt>Monthly SIPs</dt>
+            <dd>{sum(sips)}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{visible(3) ? "Total" : "Expense total"}</dt>
+          <dd>{sum([...expenses, ...sips])}</dd>
+        </div>
+      </dl>
+      <small>Expenses still due · {sum(due)}</small>
+    </div>
+  );
+  const add = (k: number) =>
+    k === 8
+      ? (open(null), go(8), addPdf(true))
+      : open({
+          k,
+          month: period,
+          done: false,
+          ...((k === 6 || k === 7) && tab === k ? { name: query.trim() } : {}),
+        });
+  const shopping =
+    tab === 6 || tab === 7
+      ? items(tab).filter((r) =>
+          r.name.toLowerCase().includes(query.trim().toLowerCase()),
+        )
+      : [];
+  const selected = shopping.filter((r) => r.toOrder);
+  const groups = tab === 6 ? ["Personal items"] : ["Groceries", "Veggies"];
   async function save(row: any, remove = false, file?: File) {
-    if (busy) return;
+    if (busy || !navigator.onLine) return;
     wait(true);
     err("");
     try {
@@ -124,16 +243,22 @@ export default function Page({
         delete record.id;
         delete record.status;
         if (row.k !== 4) delete record.month;
-        if (row.k < 4) delete record.done;
+        if (row.k !== 4 && row.k !== 5 && row.k !== 10) delete record.done;
+        if (row.k === 1) {
+          for (const field of ["sets", "reps", "rest"])
+            record[field] = Number(record[field]);
+        }
         if (record.amount) record.amount = Number(record.amount);
         if (file?.size) record.image = await compress(file);
+        if (!navigator.onLine) return;
         await setDoc(ref, record);
       }
       if (tab === 4) pick(row.month);
+      if ((row.k === 6 || row.k === 7) && edit) search("");
       open(null);
     } catch {
       err(
-        "Could not save. Check your connection or try a smaller JPEG or PNG.",
+        "Could not save. Check your connection or try a smaller image. GIFs must be 750 KB or less.",
       );
     } finally {
       wait(false);
@@ -147,7 +272,16 @@ export default function Page({
     ) : a.length ? (
       a.map((r) => (
         <div className="row" key={r.id}>
-          {r.image ? (
+          {i === 6 || i === 7 ? (
+            <input
+              className="order-check"
+              type="checkbox"
+              aria-label={"Order " + r.name}
+              checked={!!r.toOrder}
+              disabled={busy}
+              onChange={() => save({ ...r, toOrder: !r.toOrder })}
+            />
+          ) : r.image ? (
             <button onClick={() => open(r)}>
               <img src={r.image} alt={r.name} />
             </button>
@@ -156,30 +290,72 @@ export default function Page({
               <Icon size={19} />
             </span>
           )}
-          <button className="detail" onClick={() => open(r)}>
-            {r.name}
-            <small>
-              {i === 5
-                ? fmt(new Date(r.at), {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                    hour12: true,
-                  })
-                : r.day || r.category}
-            </small>
-          </button>
+          {i === 9 && webURL(r.url) ? (
+            <a
+              className="detail bookmark"
+              href={webURL(r.url)!}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {r.name}
+              <ArrowUpRight size={15} />
+              <small>{r.url}</small>
+            </a>
+          ) : (
+            <button className="detail" onClick={() => open(r)}>
+              {r.name}
+              <small>
+                {i === 5
+                  ? fmt(new Date(r.at), {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                      hour12: true,
+                    })
+                  : i === 2
+                    ? [
+                        r.category,
+                        r.dose,
+                        r.protein !== undefined && r.protein !== ""
+                          ? r.protein + " g protein"
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : r.day || r.category}
+              </small>
+            </button>
+          )}
           {r.amount && <b>{cash(Math.round(r.amount * 100))}</b>}
-          {i >= 4 ? (
+          {i === 2 ? (
+            <button
+              disabled={busy}
+              aria-label={"Change availability for " + r.name}
+              className={
+                r.availability === "Available" ? "status done" : "status"
+              }
+              onClick={() =>
+                save({
+                  ...r,
+                  availability:
+                    r.availability === "Available"
+                      ? "Not Available"
+                      : "Available",
+                })
+              }
+            >
+              {r.availability || "Set status"}
+            </button>
+          ) : i === 4 || i === 5 || i === 10 ? (
             <button
               disabled={busy}
               className={r.done ? "status done" : "status"}
               aria-label={"Change status for " + r.name}
               onClick={() => save({ ...r, done: !r.done })}
             >
-              {r.done ? "Complete" : "Due"}
+              {r.done ? (i === 10 ? "Closed" : "Complete") : "Due"}
             </button>
           ) : (
             <button aria-label="Edit" onClick={() => open(r)}>
@@ -204,7 +380,9 @@ export default function Page({
         </strong>
         <button
           className="link"
-          onClick={() => (i === 2 ? open({ k: i, category: group }) : add(i))}
+          onClick={() =>
+            i === 2 || i === 7 ? open({ k: i, category: group }) : add(i)
+          }
         >
           <Plus size={16} /> Add {nouns[i]}
         </button>
@@ -240,21 +418,32 @@ export default function Page({
             LifeOS
           </button>
           {tabs.map((t, i) => {
+            if (!visible(i)) return null;
             const Icon = icons[i];
             return (
               <button
                 key={t}
                 className={tab === i ? "active" : ""}
                 onClick={() => {
+                  search("");
                   go(i);
                   pick("");
                 }}
               >
                 <Icon size={18} />
-                {t}
+                {i === 10 ? "Collabs" : t}
               </button>
             );
           })}
+          <button
+            onClick={() => {
+              err("");
+              configure([...hidden]);
+            }}
+          >
+            <Settings size={18} />
+            Settings
+          </button>
         </nav>
       </header>
       <main>
@@ -269,52 +458,165 @@ export default function Page({
                 year: "numeric",
               })}
             </small>
-            <h1>{tabs[tab]}</h1>
+            <h1>
+              {tab === 7
+                ? "Groceries & Veggies"
+                : tab === 6
+                  ? "Personal checklist"
+                  : tabs[tab]}
+            </h1>
           </div>
-          <button
-            className="primary"
-            onClick={() => (tab ? add(tab) : open({ k: 0 }))}
-          >
-            <Plus size={19} /> Add {nouns[tab] || "new"}
-          </button>
+          {[0, 3, 4, 10].includes(tab) && privacyButton}
+          {(tab !== 0 || tabs.some((_, i) => i > 0 && visible(i))) && (
+            <button
+              className="primary"
+              onClick={() => (tab ? add(tab) : open({ k: 0 }))}
+            >
+              <Plus size={19} />{" "}
+              {tab === 8 ? "Upload PDF" : "Add " + (nouns[tab] || "new")}
+            </button>
+          )}
         </div>
+        {launchError && !tab && <p role="alert">{launchError}</p>}
+        {tab === 1 && (
+          <div className="fitness-tools">
+            <small role="status">{status}</small>
+            {items(1).length > 0 && (
+              <button
+                className="primary"
+                onClick={() => startWorkout({ exercises: items(1) })}
+              >
+                <Dumbbell size={18} />
+                Workout Mode
+              </button>
+            )}
+            <button className="link" onClick={() => showBulk(true)}>
+              <Plus size={17} />
+              Bulk upload
+            </button>
+          </div>
+        )}
+        {tab === 8 && (
+          <Documents
+            db={db}
+            entries={items(8)}
+            adding={addingPdf}
+            close={() => addPdf(false)}
+          />
+        )}
+        {bulk && <BulkExercises db={db} close={() => showBulk(false)} />}
         {error && !edit && <p role="alert">{error}</p>}
         {!tab ? (
           <>
-            <article>
-              <svg
-                viewBox="0 0 700 240"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                <circle cx="492" cy="100" r="64" fill="#ffdfa4" />
-                <path
-                  fill="#b7a0ef"
-                  d="M0 240Q180 193 300 143T510 132Q620 62 700 86V240"
-                />
-                <path fill="#8972d4" d="M0 240Q160 115 354 167T700 104V240" />
-                <path fill="#6752b5" d="M0 240Q280 240 429 174T700 167V240" />
-                <path fill="#47368e" d="M100 240Q311 158 470 207T700 171V240" />
-                <path
-                  d="M315 70q9-5 17 3 7-10 17-9m-4 24q6-3 12 2 5-7 12-6"
-                  fill="none"
-                  stroke="#433579"
-                  strokeWidth="3"
-                />
-              </svg>
-              <div>Expenses due · {label}</div>
-              <strong>{ready ? sum(due) : "—"}</strong>
-              <button onClick={() => go(4)}>
-                View forecast <ArrowUpRight size={17} />
-              </button>
-            </article>
+            {!visible(4) && !visible(5) && (
+              <section>
+                <h2>My modules</h2>
+                <p>
+                  Choose a module from the menu or use Settings to show more.
+                </p>
+                <button className="link" onClick={() => configure([...hidden])}>
+                  Manage modules
+                </button>
+              </section>
+            )}
+            {visible(4) && (
+              <article>
+                <svg
+                  viewBox="0 0 700 240"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <circle cx="492" cy="100" r="64" fill="#ffdfa4" />
+                  <path
+                    fill="#b7a0ef"
+                    d="M0 240Q180 193 300 143T510 132Q620 62 700 86V240"
+                  />
+                  <path fill="#8972d4" d="M0 240Q160 115 354 167T700 104V240" />
+                  <path fill="#6752b5" d="M0 240Q280 240 429 174T700 167V240" />
+                  <path
+                    fill="#47368e"
+                    d="M100 240Q311 158 470 207T700 171V240"
+                  />
+                  <path
+                    d="M315 70q9-5 17 3 7-10 17-9m-4 24q6-3 12 2 5-7 12-6"
+                    fill="none"
+                    stroke="#433579"
+                    strokeWidth="3"
+                  />
+                </svg>
+                {forecast}
+                <button onClick={() => go(4)}>
+                  View forecast <ArrowUpRight size={17} />
+                </button>
+              </article>
+            )}
             <div className="grid">
-              {panel(4, due, "Due next month")}
-              {panel(5, upcoming, "Next 3 reminders")}
+              {visible(4) && panel(4, due, "Due next month")}
+              {visible(5) && panel(5, upcoming, "Next 3 reminders")}
             </div>
           </>
         ) : (
           <>
+            {tab === 9 && (
+              <section>
+                <h2>Saved links</h2>
+                {list(items(9), 9)}
+              </section>
+            )}
+            {tab === 10 && (
+              <section>
+                <h2>Collaborations</h2>
+                {list(
+                  items(10).sort((a, b) => Number(a.done) - Number(b.done)),
+                  10,
+                )}
+              </section>
+            )}
+            {(tab === 6 || tab === 7) && (
+              <>
+                <label>
+                  Search{" "}
+                  {tab === 6 ? "personal items" : "groceries and veggies"}
+                  <input
+                    type="search"
+                    placeholder="Search by name"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                </label>
+                <small>
+                  Check items to move them to Order next. Uncheck them after
+                  ordering.
+                </small>
+                {selected.length > 0 && (
+                  <section>
+                    <h2>Order next ({selected.length})</h2>
+                    {list(selected, tab)}
+                  </section>
+                )}
+                {!shopping.length && query.trim() ? (
+                  <section>
+                    <h2>No matching items</h2>
+                    <button className="link" onClick={() => add(tab)}>
+                      Add “{query.trim()}”
+                    </button>
+                  </section>
+                ) : (
+                  groups.map((group) => {
+                    const rest = shopping.filter(
+                      (r) => !r.toOrder && (tab === 6 || r.category === group),
+                    );
+                    if (!rest.length && shopping.length) return null;
+                    return (
+                      <section key={group}>
+                        <h2>{group}</h2>
+                        {list(rest, tab, group)}
+                      </section>
+                    );
+                  })
+                )}
+              </>
+            )}
             {tab === 4 && (
               <label>
                 Forecast month
@@ -325,17 +627,19 @@ export default function Page({
                 />
               </label>
             )}
-            {(tab === 3 || tab === 4) && (
+            {tab === 3 && (
               <div className="total">
-                {tab === 3 ? "Monthly SIP planned" : label + " · Due"}{" "}
-                <strong>{ready ? sum(tab === 3 ? items(3) : due) : "—"}</strong>
-                {tab === 4 && ready && (
-                  <small>Forecast total {sum(expenses)}</small>
-                )}
+                Monthly SIP planned <strong>{sum(sips)}</strong>
               </div>
             )}
-            {(tab === 1 ? days : tab === 2 ? ["Food", "Supplement"] : [""]).map(
-              (g) => {
+            {tab === 4 && <div className="total">{forecast}</div>}
+            {tab < 6 &&
+              (tab === 1
+                ? days
+                : tab === 2
+                  ? ["Food", "Supplement"]
+                  : [""]
+              ).map((g) => {
                 const a = items(tab).filter(
                   (r) => !g || r.day === g || r.category === g,
                 );
@@ -357,14 +661,121 @@ export default function Page({
                     {list(a, tab, g)}
                   </section>
                 );
-              },
-            )}
+              })}
           </>
         )}
         <button className="logout" onClick={logout}>
           Sign out
         </button>
       </main>
+      {settings && (
+        <div className="shade">
+          <form
+            role="dialog"
+            aria-label="Settings"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (busy || !navigator.onLine) return;
+              wait(true);
+              err("");
+              try {
+                await setDoc(doc(db, "records", "module-visibility"), {
+                  k: 11,
+                  name: "Module visibility",
+                  hidden: settings,
+                });
+                configure(null);
+              } catch {
+                err(
+                  "Could not save settings. Check your connection and try again.",
+                );
+              } finally {
+                wait(false);
+              }
+            }}
+          >
+            <h2>
+              Settings
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Close settings"
+                onClick={() => {
+                  err("");
+                  configure(null);
+                }}
+              >
+                <X />
+              </button>
+            </h2>
+            {privacyButton}
+            <small>
+              Applies immediately on this device to Dashboard, Wealth, Expenses
+              and Collabs.
+            </small>
+            <details className="siri-guide">
+              <summary>Set up Siri for workouts</summary>
+              <p>
+                In Apple Shortcuts, create a shortcut named “Start LifeOS
+                workout”. Add Open URLs and paste this link.
+              </p>
+              <input
+                aria-label="Workout shortcut URL"
+                readOnly
+                value={location.origin + "/#workout"}
+                onFocus={(e) => e.target.select()}
+              />
+              <p>
+                Say “Siri, start LifeOS workout”. Sign in if prompted. Set up
+                Voice Control in iPhone Settings → Accessibility, then say
+                “Siri, turn on Voice Control”.
+              </p>
+              <p>
+                Say “Tap Next”, “Tap Previous”, “Tap Complete set” or “Tap Skip
+                rest”. Leave the in-app microphone off when using Voice Control.
+              </p>
+            </details>
+            <p>
+              Choose the modules to show. Hiding a module keeps its records.
+            </p>
+            {tabs.map(
+              (t, i) =>
+                i > 0 && (
+                  <label className="order-label" key={t}>
+                    <input
+                      className="order-check"
+                      type="checkbox"
+                      disabled={busy}
+                      checked={!settings.includes(i)}
+                      onChange={(e) =>
+                        configure(
+                          e.target.checked
+                            ? settings.filter((id) => id !== i)
+                            : [...settings, i],
+                        )
+                      }
+                    />
+                    {t}
+                  </label>
+                ),
+            )}
+            {error && <p role="alert">{error}</p>}
+            <footer>
+              <button
+                type="button"
+                className="link"
+                disabled={busy}
+                onClick={() => configure([])}
+              >
+                Show all
+              </button>
+              <button disabled={busy} className="primary">
+                Save settings
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
       {edit && (
         <div className="shade">
           <form
@@ -375,7 +786,19 @@ export default function Page({
               const data = new FormData(e.currentTarget),
                 file = data.get("file") as File;
               data.delete("file");
-              const name = String(data.get("name")).trim();
+              if (masked && !edit.id && [3, 4, 10].includes(k))
+                return err("Show amounts to enter a new amount.");
+              let name = String(data.get("name")).trim();
+              if (k === 9) {
+                const url = webURL(String(data.get("url")).trim());
+                if (!url)
+                  return err(
+                    "Enter a website URL starting with https:// or http://.",
+                  );
+                data.set("url", url);
+                data.set("label", name);
+                if (!name) name = new URL(url).hostname.slice(0, 100);
+              }
               if (
                 !name ||
                 (data.has("category") && !String(data.get("category")).trim())
@@ -386,7 +809,11 @@ export default function Page({
                   ...edit,
                   ...Object.fromEntries(data),
                   name,
-                  done: data.get("status") === "Complete",
+                  ...(k === 6 || k === 7
+                    ? { toOrder: data.has("toOrder") }
+                    : {}),
+                  done:
+                    data.get("status") === (k === 10 ? "Closed" : "Complete"),
                 },
                 false,
                 file,
@@ -408,27 +835,50 @@ export default function Page({
               </button>
             </h2>
             {!k ? (
-              tabs.slice(1).map((t, i) => (
-                <button
-                  type="button"
-                  className="choice"
-                  key={t}
-                  onClick={() => add(i + 1)}
-                >
-                  {t} <ChevronRight size={18} />
-                </button>
-              ))
+              tabs.slice(1).map(
+                (t, i) =>
+                  visible(i + 1) && (
+                    <button
+                      type="button"
+                      className="choice"
+                      key={t}
+                      onClick={() => add(i + 1)}
+                    >
+                      {t} <ChevronRight size={18} />
+                    </button>
+                  ),
+              )
             ) : (
               <>
                 <label>
-                  {k === 3 ? "Fund name" : k === 1 ? "Exercise name" : "Name"}
+                  {k === 9
+                    ? "Name (optional)"
+                    : k === 10
+                      ? "Collab name"
+                      : k === 3
+                        ? "Fund name"
+                        : k === 1
+                          ? "Exercise name"
+                          : "Name"}
                   <input
-                    required
+                    required={k !== 9}
                     name="name"
                     maxLength={100}
-                    defaultValue={edit.name}
+                    defaultValue={k === 9 ? edit.label : edit.name}
                   />
                 </label>
+                {k === 9 && (
+                  <label>
+                    URL
+                    <input
+                      required
+                      type="url"
+                      name="url"
+                      placeholder="https://example.com"
+                      defaultValue={edit.url}
+                    />
+                  </label>
+                )}
                 {k === 1 && (
                   <>
                     <label>
@@ -439,11 +889,40 @@ export default function Page({
                         ))}
                       </select>
                     </label>
+                    <div className="workout-fields">
+                      {(["sets", "reps", "rest"] as const).map((field) => (
+                        <label key={field}>
+                          {field === "rest"
+                            ? "Rest (sec)"
+                            : field === "sets"
+                              ? "Sets"
+                              : "Reps"}
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            required
+                            name={field}
+                            min={field === "rest" ? 0 : 1}
+                            max={field === "rest" ? 3600 : 999}
+                            defaultValue={edit[field] ?? defaults[field]}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <label>
+                      Spoken instructions (optional)
+                      <input
+                        name="instructions"
+                        maxLength={500}
+                        defaultValue={edit.instructions}
+                        placeholder="Add a cue for this exercise"
+                      />
+                    </label>
                     {edit.image && (
                       <img className="photo" src={edit.image} alt={edit.name} />
                     )}
                     <label>
-                      {edit.image ? "Replace image" : "Image"}
+                      {edit.image ? "Replace image or GIF" : "Image or GIF"}
                       <input
                         type="file"
                         required={!edit.image}
@@ -453,14 +932,68 @@ export default function Page({
                     </label>
                   </>
                 )}
+                {(k === 6 || k === 7) && (
+                  <>
+                    {k === 7 && (
+                      <label>
+                        Category
+                        <select name="category" defaultValue={edit.category}>
+                          <option>Groceries</option>
+                          <option>Veggies</option>
+                        </select>
+                      </label>
+                    )}
+                    <label className="order-label">
+                      <input
+                        className="order-check"
+                        type="checkbox"
+                        name="toOrder"
+                        defaultChecked={!!edit.toOrder}
+                      />
+                      Order next
+                    </label>
+                  </>
+                )}
                 {k === 2 && (
-                  <label>
-                    Type
-                    <select name="category" defaultValue={edit.category}>
-                      <option>Food</option>
-                      <option>Supplement</option>
-                    </select>
-                  </label>
+                  <>
+                    <label>
+                      Status
+                      <select
+                        name="availability"
+                        defaultValue={edit.availability || "Available"}
+                      >
+                        <option>Available</option>
+                        <option>Not Available</option>
+                      </select>
+                    </label>
+                    <label>
+                      Intake dose
+                      <input
+                        name="dose"
+                        maxLength={80}
+                        placeholder="e.g. 1 scoop or 100 g"
+                        defaultValue={edit.dose}
+                      />
+                    </label>
+                    <label>
+                      Protein per dose (g)
+                      <input
+                        name="protein"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        defaultValue={edit.protein}
+                      />
+                    </label>
+                    <label>
+                      Type
+                      <select name="category" defaultValue={edit.category}>
+                        <option>Food</option>
+                        <option>Supplement</option>
+                      </select>
+                    </label>
+                  </>
                 )}
                 {k === 4 && (
                   <label>
@@ -473,30 +1006,44 @@ export default function Page({
                     />
                   </label>
                 )}
-                {(k === 3 || k === 4) && (
+                {(k === 3 || k === 4 || k === 10) && (
                   <>
-                    <label>
-                      Category
-                      <input
-                        name="category"
-                        required
-                        maxLength={60}
-                        defaultValue={edit.category}
-                      />
-                    </label>
-                    <label>
-                      Amount (₹)
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        required
-                        name="amount"
-                        min=".01"
-                        max="99999999999"
-                        step=".01"
-                        defaultValue={edit.amount}
-                      />
-                    </label>
+                    {k !== 10 && (
+                      <label>
+                        Category
+                        <input
+                          name="category"
+                          required
+                          maxLength={60}
+                          defaultValue={edit.category}
+                        />
+                      </label>
+                    )}
+                    {masked ? (
+                      <div className="private-field">
+                        <p>Amount · ₹••••</p>
+                        <small>
+                          {edit.id
+                            ? "Saved amount stays unchanged."
+                            : "Show amounts to enter a new amount."}
+                        </small>
+                        {privacyButton}
+                      </div>
+                    ) : (
+                      <label>
+                        Amount (₹)
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          required
+                          name="amount"
+                          min=".01"
+                          max="99999999999"
+                          step=".01"
+                          defaultValue={edit.amount}
+                        />
+                      </label>
+                    )}
                   </>
                 )}
                 {k === 5 && (
@@ -510,15 +1057,17 @@ export default function Page({
                     />
                   </label>
                 )}
-                {k >= 4 && (
+                {(k === 4 || k === 5 || k === 10) && (
                   <label>
                     Status
                     <select
                       name="status"
-                      defaultValue={edit.done ? "Complete" : "Due"}
+                      defaultValue={
+                        edit.done ? (k === 10 ? "Closed" : "Complete") : "Due"
+                      }
                     >
                       <option>Due</option>
-                      <option>Complete</option>
+                      <option>{k === 10 ? "Closed" : "Complete"}</option>
                     </select>
                   </label>
                 )}
