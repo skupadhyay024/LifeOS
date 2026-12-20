@@ -16,6 +16,12 @@ service cloud.firestore {
       allow read, delete: if owner();
       allow create, update: if owner()
         && (request.resource.data.k in [1,2,3,4,5,6,7,9,10]
+          || (request.resource.data.k == 12
+            && request.resource.data.priority in ["High", "Medium", "Low"]
+            && request.resource.data.nextStep is string
+            && request.resource.data.nextStep.size() > 0
+            && request.resource.data.nextStep.size() <= 300
+            && request.resource.data.done is bool)
           || (id == "module-visibility" && request.resource.data.k == 11 && request.resource.data.hidden is list)
           || (request.resource.data.k == 8 && request.resource.data.size is int
             && request.resource.data.size > 0 && request.resource.data.size <= 6000000))

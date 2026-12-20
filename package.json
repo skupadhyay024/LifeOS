@@ -2,9 +2,18 @@
   "name": "lifeos",
   "version": "1.0.0",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run security:assets",
     "dev": "vite",
-    "deploy": "bash deploy.sh"
+    "deploy": "bash deploy.sh",
+    "prepare": "node scripts/install-hooks.mjs",
+    "docs:check": "node scripts/docs-check.mjs",
+    "quality": "prettier --check scripts/*.mjs tests/*.mjs && bash -n deploy.sh && bash -n tests/deploy.sh && sh -n .githooks/pre-commit && sh -n .githooks/commit-msg",
+    "test": "node --test tests/*.test.mjs && bash tests/deploy.sh",
+    "validate": "npm run security:check && npm run docs:check && npm run quality && npm test && npm run build",
+    "security:check": "node scripts/security.mjs --worktree",
+    "security:tracked": "node scripts/security.mjs --tracked",
+    "security:history": "node scripts/security.mjs --history",
+    "security:assets": "node scripts/security.mjs --assets"
   },
   "type": "module",
   "dependencies": {
@@ -19,5 +28,8 @@
     "typescript": "^5.9.3",
     "vite": "^7.3.8"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@secretlint/core": "15.0.0"
+  }
 }

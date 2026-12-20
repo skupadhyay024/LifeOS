@@ -1,3 +1,4 @@
+import ModuleOrder, { moduleOrder, type Preferences } from "./ModuleOrder";
 import { defaults, type Session } from "./WorkoutMode";
 import Documents from "./Documents";
 import { days, compress } from "./exercises";
@@ -5,6 +6,7 @@ import BulkExercises from "./BulkExercises";
 import { doc, setDoc, deleteDoc, type Firestore } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
+  Target,
   Bookmark,
   Handshake,
   Eye,
@@ -29,6 +31,9 @@ import {
   Flower,
   ChevronRight,
 } from "lucide-react";
+const groceryCategories = ["Must Have", "Groceries", "Veggies", "Event"];
+const groceryLabel = (category: string) =>
+  category === "Must Have" ? "Must Haves" : category;
 const tabs = [
     "Dashboard",
     "Fitness",
@@ -41,6 +46,7 @@ const tabs = [
     "Documents",
     "Bookmarks",
     "Collab Tracker",
+    "Action",
   ],
   icons = [
     LayoutGrid,
@@ -54,6 +60,7 @@ const tabs = [
     FileText,
     Bookmark,
     Handshake,
+    Target,
   ],
   nouns = [
     "",
@@ -67,7 +74,23 @@ const tabs = [
     "PDF",
     "bookmark",
     "collab",
+    "action",
   ];
+// Persisted kind 11 is reserved for module preferences.
+const actionTab = tabs.indexOf("Action");
+const actionKind = 12;
+// Card positions are stored by ID. Append new cards to keep saved orders stable.
+const cards = [
+  { name: "Forecast", module: 4 },
+  { name: "Due next month", module: 4 },
+  { name: "Next 3 reminders", module: 5 },
+  { name: "Order Next", module: 7 },
+  { name: "High priority actions", module: actionTab },
+  { name: "Collabs due", module: 10 },
+  { name: "Personal orders", module: 6 },
+];
+const cardNames = cards.map((card) => card.name);
+const priorities = ["High", "Medium", "Low"];
 function webURL(value: string) {
   try {
     const url = new URL(value);
@@ -131,10 +154,28 @@ export default function Page({
   const sum = (a: any[]) =>
     cash(a.reduce((n, r) => n + Math.round(r.amount * 100), 0));
 
-  const hidden: number[] =
-    rows.find((r) => r.id === "module-visibility" && r.k === 11)?.hidden ?? [];
+  const preferences = rows.find(
+    (r) => r.id === "module-visibility" && r.k === 11,
+  );
+  const hidden: number[] = preferences?.hidden ?? [];
+  const order = moduleOrder(tabs, preferences?.order);
   const visible = (i: number) => i === 0 || !hidden.includes(i);
-  const [settings, configure] = useState<number[] | null>(null);
+  const [settings, configure] = useState<Preferences | null>(null);
+  const dashboard: Preferences = {
+    order: moduleOrder(cardNames, preferences?.dashboard?.order),
+    hidden: preferences?.dashboard?.hidden ?? [4, 5, 6],
+  };
+  const shownCards = dashboard.order.filter(
+    (id) => !dashboard.hidden.includes(id) && visible(cards[id].module),
+  );
+  const [layout, setLayout] = useState(dashboard);
+  const [editingCards, editCards] = useState(false);
+  function openSettings() {
+    setLayout(dashboard);
+    editCards(false);
+    err("");
+    configure({ hidden, order });
+  }
   const [query, search] = useState("");
   const [addingPdf, addPdf] = useState(false);
   const [bulk, showBulk] = useState(false);
@@ -191,6 +232,13 @@ export default function Page({
     late = rem.filter(
       (x) => new Date(x.at).getTime() + 60000 <= now.getTime(),
     ).length;
+  const actions =
+    tab === actionTab || !tab
+      ? items(actionKind).map((row) => ({ ...row, k: actionTab }))
+      : [];
+  const completed = actions.filter((row) => row.done);
+  const collabs =
+    tab === 10 ? items(10).sort((a, b) => Number(a.done) - Number(b.done)) : [];
   const sips = visible(3) ? items(3) : [];
   const forecast = (
     <div className="forecast">
@@ -229,8 +277,10 @@ export default function Page({
           r.name.toLowerCase().includes(query.trim().toLowerCase()),
         )
       : [];
-  const selected = shopping.filter((r) => r.toOrder);
-  const groups = tab === 6 ? ["Personal items"] : ["Groceries", "Veggies"];
+  const selected = (!tab && visible(7) ? items(7) : shopping).filter(
+    (r) => r.toOrder,
+  );
+  const groups = tab === 6 ? ["Personal items"] : groceryCategories;
   async function save(row: any, remove = false, file?: File) {
     if (busy || !navigator.onLine) return;
     wait(true);
@@ -240,10 +290,12 @@ export default function Page({
       if (remove) await deleteDoc(ref);
       else {
         const record = { ...row };
+        if (row.k === actionTab) record.k = actionKind;
         delete record.id;
         delete record.status;
         if (row.k !== 4) delete record.month;
-        if (row.k !== 4 && row.k !== 5 && row.k !== 10) delete record.done;
+        if (row.k !== 4 && row.k !== 5 && row.k !== 10 && row.k !== actionTab)
+          delete record.done;
         if (row.k === 1) {
           for (const field of ["sets", "reps", "rest"])
             record[field] = Number(record[field]);
@@ -272,7 +324,16 @@ export default function Page({
     ) : a.length ? (
       a.map((r) => (
         <div className="row" key={r.id}>
-          {i === 6 || i === 7 ? (
+          {i === actionTab ? (
+            <input
+              className="order-check"
+              aria-label={(r.done ? "Reopen " : "Complete ") + r.name}
+              type="checkbox"
+              checked={!!r.done}
+              disabled={busy}
+              onChange={() => save({ ...r, done: !r.done })}
+            />
+          ) : i === 6 || i === 7 ? (
             <input
               className="order-check"
               type="checkbox"
@@ -305,26 +366,30 @@ export default function Page({
             <button className="detail" onClick={() => open(r)}>
               {r.name}
               <small>
-                {i === 5
-                  ? fmt(new Date(r.at), {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                      hour12: true,
-                    })
-                  : i === 2
-                    ? [
-                        r.category,
-                        r.dose,
-                        r.protein !== undefined && r.protein !== ""
-                          ? r.protein + " g protein"
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : r.day || r.category}
+                {i === actionTab
+                  ? r.nextStep
+                  : i === 5
+                    ? fmt(new Date(r.at), {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                        hour12: true,
+                      })
+                    : i === 2
+                      ? [
+                          r.category,
+                          r.dose,
+                          r.protein !== undefined && r.protein !== ""
+                            ? r.protein + " g protein"
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : i === 7
+                        ? groceryLabel(r.category)
+                        : r.day || r.category}
               </small>
             </button>
           )}
@@ -392,21 +457,33 @@ export default function Page({
   function panel(i: number, a: any[], title: string) {
     const Icon = icons[i];
     return (
-      <section>
-        <h2>
-          <Icon size={21} />
-          {title}
+      <details className="dashboard-panel" key={i}>
+        <summary>
+          <Icon size={20} />
+          <span>{title}</span>
+          {i === 5 && late > 0 && <small>{late} overdue</small>}
+          <b>{a.length}</b>
+          <ChevronRight size={18} />
+        </summary>
+        <div className="panel-content">
+          {!a.length && [7, 6, 10, actionTab].includes(i) ? (
+            <small>
+              {i === 7
+                ? "No groceries selected for your next order."
+                : i === 6
+                  ? "No personal items selected."
+                  : i === 10
+                    ? "No collaborations due."
+                    : "No high priority actions."}
+            </small>
+          ) : (
+            list(a, i)
+          )}
           <button className="link" onClick={() => go(i)}>
             View all <ChevronRight size={16} />
           </button>
-        </h2>
-        {list(a, i)}
-        {i === 5 && late > 0 && (
-          <button className="link" onClick={() => go(5)}>
-            {late} overdue
-          </button>
-        )}
-      </section>
+        </div>
+      </details>
     );
   }
   return (
@@ -417,7 +494,8 @@ export default function Page({
             <Flower size={32} />
             LifeOS
           </button>
-          {tabs.map((t, i) => {
+          {order.map((i) => {
+            const t = tabs[i];
             if (!visible(i)) return null;
             const Icon = icons[i];
             return (
@@ -435,12 +513,7 @@ export default function Page({
               </button>
             );
           })}
-          <button
-            onClick={() => {
-              err("");
-              configure([...hidden]);
-            }}
-          >
+          <button onClick={openSettings}>
             <Settings size={18} />
             Settings
           </button>
@@ -460,7 +533,7 @@ export default function Page({
             </small>
             <h1>
               {tab === 7
-                ? "Groceries & Veggies"
+                ? "Groceries"
                 : tab === 6
                   ? "Personal checklist"
                   : tabs[tab]}
@@ -508,55 +581,125 @@ export default function Page({
         {error && !edit && <p role="alert">{error}</p>}
         {!tab ? (
           <>
-            {!visible(4) && !visible(5) && (
+            {!shownCards.length && (
               <section>
-                <h2>My modules</h2>
+                <h2>No dashboard cards selected</h2>
                 <p>
                   Choose a module from the menu or use Settings to show more.
                 </p>
-                <button className="link" onClick={() => configure([...hidden])}>
-                  Manage modules
+                <button
+                  className="link"
+                  onClick={() => {
+                    openSettings();
+                    editCards(true);
+                  }}
+                >
+                  Customize dashboard
                 </button>
               </section>
             )}
-            {visible(4) && (
-              <article>
-                <svg
-                  viewBox="0 0 700 240"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  <circle cx="492" cy="100" r="64" fill="#ffdfa4" />
-                  <path
-                    fill="#b7a0ef"
-                    d="M0 240Q180 193 300 143T510 132Q620 62 700 86V240"
-                  />
-                  <path fill="#8972d4" d="M0 240Q160 115 354 167T700 104V240" />
-                  <path fill="#6752b5" d="M0 240Q280 240 429 174T700 167V240" />
-                  <path
-                    fill="#47368e"
-                    d="M100 240Q311 158 470 207T700 171V240"
-                  />
-                  <path
-                    d="M315 70q9-5 17 3 7-10 17-9m-4 24q6-3 12 2 5-7 12-6"
-                    fill="none"
-                    stroke="#433579"
-                    strokeWidth="3"
-                  />
-                </svg>
-                {forecast}
-                <button onClick={() => go(4)}>
-                  View forecast <ArrowUpRight size={17} />
-                </button>
-              </article>
-            )}
-            <div className="grid">
-              {visible(4) && panel(4, due, "Due next month")}
-              {visible(5) && panel(5, upcoming, "Next 3 reminders")}
+            <div className="dashboard-grid">
+              {shownCards.map((id) => {
+                const { module, name } = cards[id];
+                if (id === 0)
+                  return (
+                    <article key="forecast">
+                      <svg
+                        viewBox="0 0 700 240"
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
+                      >
+                        <circle cx="492" cy="100" r="64" fill="#ffdfa4" />
+                        <path
+                          fill="#b7a0ef"
+                          d="M0 240Q180 193 300 143T510 132Q620 62 700 86V240"
+                        />
+                        <path
+                          fill="#8972d4"
+                          d="M0 240Q160 115 354 167T700 104V240"
+                        />
+                        <path
+                          fill="#6752b5"
+                          d="M0 240Q280 240 429 174T700 167V240"
+                        />
+                        <path
+                          fill="#47368e"
+                          d="M100 240Q311 158 470 207T700 171V240"
+                        />
+                        <path
+                          d="M315 70q9-5 17 3 7-10 17-9m-4 24q6-3 12 2 5-7 12-6"
+                          fill="none"
+                          stroke="#433579"
+                          strokeWidth="3"
+                        />
+                      </svg>
+                      {forecast}
+                      <button onClick={() => go(4)}>
+                        View forecast <ArrowUpRight size={17} />
+                      </button>
+                    </article>
+                  );
+                const entries =
+                  module === 4
+                    ? due
+                    : module === 5
+                      ? upcoming
+                      : module === 7
+                        ? selected
+                        : module === actionTab
+                          ? actions.filter(
+                              (row) => !row.done && row.priority === "High",
+                            )
+                          : module === 10
+                            ? items(10).filter((row) => !row.done)
+                            : items(6).filter((row) => row.toOrder);
+                return panel(module, entries, name);
+              })}
             </div>
           </>
         ) : (
           <>
+            {tab === actionTab && (
+              <>
+                <small>
+                  Check an action to mark it complete. Tap its name to edit the
+                  next step or priority.
+                </small>
+                {!actions.length && (
+                  <section>
+                    <h2>Next steps</h2>
+                    <p>
+                      Start with a goal like upskilling and choose one concrete
+                      step to take next.
+                    </p>
+                    <button className="link" onClick={() => add(actionTab)}>
+                      <Plus size={16} /> Add action
+                    </button>
+                  </section>
+                )}
+                {priorities.map((priority) => {
+                  const pending = actions.filter(
+                    (row) => !row.done && row.priority === priority,
+                  );
+                  return (
+                    pending.length > 0 && (
+                      <section key={priority}>
+                        <h2>
+                          {priority} priority ({pending.length})
+                        </h2>
+                        {list(pending, actionTab)}
+                      </section>
+                    )
+                  );
+                })}
+                {completed.length > 0 && (
+                  <section>
+                    <h2>Completed ({completed.length})</h2>
+                    {list(completed, actionTab)}
+                  </section>
+                )}
+              </>
+            )}
             {tab === 9 && (
               <section>
                 <h2>Saved links</h2>
@@ -564,19 +707,22 @@ export default function Page({
               </section>
             )}
             {tab === 10 && (
-              <section>
-                <h2>Collaborations</h2>
-                {list(
-                  items(10).sort((a, b) => Number(a.done) - Number(b.done)),
-                  10,
-                )}
-              </section>
+              <>
+                <div className="total" role="status">
+                  Total due{" "}
+                  <strong>{sum(collabs.filter((row) => !row.done))}</strong>
+                </div>
+                <section>
+                  <h2>Collaborations</h2>
+                  {list(collabs, 10)}
+                </section>
+              </>
             )}
             {(tab === 6 || tab === 7) && (
               <>
                 <label>
                   Search{" "}
-                  {tab === 6 ? "personal items" : "groceries and veggies"}
+                  {tab === 6 ? "personal items" : "all grocery categories"}
                   <input
                     type="search"
                     placeholder="Search by name"
@@ -585,36 +731,68 @@ export default function Page({
                   />
                 </label>
                 <small>
-                  Check items to move them to Order next. Uncheck them after
+                  Check items to move them to Order Next. Uncheck them after
                   ordering.
                 </small>
-                {selected.length > 0 && (
+                {(tab === 7 || selected.length > 0) && (
                   <section>
-                    <h2>Order next ({selected.length})</h2>
-                    {list(selected, tab)}
+                    <h2>
+                      {tab === 7 ? "Order Next" : "Order next"} (
+                      {selected.length})
+                    </h2>
+                    {selected.length ? (
+                      list(selected, tab)
+                    ) : (
+                      <small>
+                        {query.trim()
+                          ? "No matching items to order."
+                          : "No items selected."}
+                      </small>
+                    )}
                   </section>
                 )}
-                {!shopping.length && query.trim() ? (
+                {tab === 7 && !shopping.length && query.trim() && (
+                  <p role="status">
+                    No matching items. Choose a category below to add one.
+                  </p>
+                )}
+                {tab === 6 && !shopping.length && query.trim() && (
                   <section>
                     <h2>No matching items</h2>
                     <button className="link" onClick={() => add(tab)}>
                       Add “{query.trim()}”
                     </button>
                   </section>
-                ) : (
-                  groups.map((group) => {
-                    const rest = shopping.filter(
-                      (r) => !r.toOrder && (tab === 6 || r.category === group),
-                    );
-                    if (!rest.length && shopping.length) return null;
-                    return (
-                      <section key={group}>
-                        <h2>{group}</h2>
-                        {list(rest, tab, group)}
-                      </section>
-                    );
-                  })
                 )}
+                {groups.map((group) => {
+                  const rest = shopping.filter(
+                    (r) => !r.toOrder && (tab === 6 || r.category === group),
+                  );
+                  if (
+                    !rest.length &&
+                    tab === 6 &&
+                    (shopping.length || query.trim())
+                  )
+                    return null;
+                  return (
+                    <section key={group}>
+                      <h2>{groceryLabel(group)}</h2>
+                      {tab === 7 && !rest.length ? (
+                        <button
+                          className="link"
+                          onClick={() =>
+                            open({ k: 7, category: group, name: query.trim() })
+                          }
+                        >
+                          <Plus size={16} /> Add{" "}
+                          {query.trim() || "grocery item"}
+                        </button>
+                      ) : (
+                        list(rest, tab, group)
+                      )}
+                    </section>
+                  );
+                })}
               </>
             )}
             {tab === 4 && (
@@ -682,7 +860,9 @@ export default function Page({
                 await setDoc(doc(db, "records", "module-visibility"), {
                   k: 11,
                   name: "Module visibility",
-                  hidden: settings,
+                  hidden: settings.hidden,
+                  order: settings.order,
+                  dashboard: layout,
                 });
                 configure(null);
               } catch {
@@ -735,40 +915,45 @@ export default function Page({
                 rest”. Leave the in-app microphone off when using Voice Control.
               </p>
             </details>
-            <p>
-              Choose the modules to show. Hiding a module keeps its records.
-            </p>
-            {tabs.map(
-              (t, i) =>
-                i > 0 && (
-                  <label className="order-label" key={t}>
-                    <input
-                      className="order-check"
-                      type="checkbox"
-                      disabled={busy}
-                      checked={!settings.includes(i)}
-                      onChange={(e) =>
-                        configure(
-                          e.target.checked
-                            ? settings.filter((id) => id !== i)
-                            : [...settings, i],
-                        )
-                      }
-                    />
-                    {t}
-                  </label>
-                ),
-            )}
-            {error && <p role="alert">{error}</p>}
-            <footer>
+            <div className="settings-switch">
               <button
                 type="button"
-                className="link"
-                disabled={busy}
-                onClick={() => configure([])}
+                aria-pressed={!editingCards}
+                onClick={() => editCards(false)}
               >
-                Show all
+                Modules
               </button>
+              <button
+                type="button"
+                aria-pressed={editingCards}
+                onClick={() => editCards(true)}
+              >
+                Dashboard cards
+              </button>
+            </div>
+            {editingCards ? (
+              <ModuleOrder
+                key="cards"
+                names={cardNames}
+                dashboard
+                value={layout}
+                change={setLayout}
+                disabled={busy}
+                unavailable={cards.flatMap((c, i) =>
+                  settings.hidden.includes(c.module) ? [i] : [],
+                )}
+              />
+            ) : (
+              <ModuleOrder
+                key="modules"
+                names={tabs}
+                value={settings}
+                change={configure}
+                disabled={busy}
+              />
+            )}
+            {error && <p role="alert">{error}</p>}
+            <footer className="settings-save">
               <button disabled={busy} className="primary">
                 Save settings
               </button>
@@ -789,6 +974,11 @@ export default function Page({
               if (masked && !edit.id && [3, 4, 10].includes(k))
                 return err("Show amounts to enter a new amount.");
               let name = String(data.get("name")).trim();
+              if (k === actionTab) {
+                const step = String(data.get("nextStep") ?? "").trim();
+                if (!step) return err("Enter your next step.");
+                data.set("nextStep", step);
+              }
               if (k === 9) {
                 const url = webURL(String(data.get("url")).trim());
                 if (!url)
@@ -813,7 +1003,10 @@ export default function Page({
                     ? { toOrder: data.has("toOrder") }
                     : {}),
                   done:
-                    data.get("status") === (k === 10 ? "Closed" : "Complete"),
+                    k === actionTab
+                      ? edit.done
+                      : data.get("status") ===
+                        (k === 10 ? "Closed" : "Complete"),
                 },
                 false,
                 file,
@@ -835,38 +1028,67 @@ export default function Page({
               </button>
             </h2>
             {!k ? (
-              tabs.slice(1).map(
-                (t, i) =>
-                  visible(i + 1) && (
-                    <button
-                      type="button"
-                      className="choice"
-                      key={t}
-                      onClick={() => add(i + 1)}
-                    >
-                      {t} <ChevronRight size={18} />
-                    </button>
-                  ),
-              )
+              order
+                .filter((i) => i > 0 && visible(i))
+                .map((i) => (
+                  <button
+                    type="button"
+                    className="choice"
+                    key={i}
+                    onClick={() => add(i)}
+                  >
+                    {tabs[i]} <ChevronRight size={18} />
+                  </button>
+                ))
             ) : (
               <>
                 <label>
-                  {k === 9
-                    ? "Name (optional)"
-                    : k === 10
-                      ? "Collab name"
-                      : k === 3
-                        ? "Fund name"
-                        : k === 1
-                          ? "Exercise name"
-                          : "Name"}
+                  {k === actionTab
+                    ? "Goal"
+                    : k === 9
+                      ? "Name (optional)"
+                      : k === 10
+                        ? "Collab name"
+                        : k === 3
+                          ? "Fund name"
+                          : k === 1
+                            ? "Exercise name"
+                            : "Name"}
                   <input
+                    placeholder={
+                      k === actionTab ? "e.g. Upskilling" : undefined
+                    }
                     required={k !== 9}
                     name="name"
                     maxLength={100}
                     defaultValue={k === 9 ? edit.label : edit.name}
                   />
                 </label>
+                {k === actionTab && (
+                  <>
+                    <label>
+                      Next step
+                      <input
+                        required
+                        name="nextStep"
+                        maxLength={300}
+                        defaultValue={edit.nextStep}
+                        placeholder="e.g. Finish the first Python lesson"
+                      />
+                    </label>
+                    <label>
+                      Priority
+                      <select
+                        name="priority"
+                        defaultValue={edit.priority ?? "Medium"}
+                      >
+                        {priorities.map((priority) => (
+                          <option key={priority}>{priority}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
                 {k === 9 && (
                   <label>
                     URL
@@ -937,9 +1159,15 @@ export default function Page({
                     {k === 7 && (
                       <label>
                         Category
-                        <select name="category" defaultValue={edit.category}>
-                          <option>Groceries</option>
-                          <option>Veggies</option>
+                        <select
+                          name="category"
+                          defaultValue={edit.category ?? "Groceries"}
+                        >
+                          {groceryCategories.map((category) => (
+                            <option key={category} value={category}>
+                              {groceryLabel(category)}
+                            </option>
+                          ))}
                         </select>
                       </label>
                     )}
@@ -950,7 +1178,7 @@ export default function Page({
                         name="toOrder"
                         defaultChecked={!!edit.toOrder}
                       />
-                      Order next
+                      Order Next
                     </label>
                   </>
                 )}

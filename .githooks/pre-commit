@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+node scripts/security.mjs --staged
+exec node scripts/docs-check.mjs --staged

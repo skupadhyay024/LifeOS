@@ -7,7 +7,7 @@ command -v node >/dev/null && command -v npm >/dev/null && command -v npx >/dev/
 node -e 'if (+process.versions.node.split(".")[0]<22 || (+process.versions.node.split(".")[0]===22 && +process.versions.node.split(".")[1]<12))process.exit(1)' || die "Use Node.js 24 LTS."
 if [[ "${1:-}" == "--check" ]]; then
   npm ci --no-audit --no-fund
-  npm run build
+  npm run validate
   exit
 fi
 [[ $# == 0 ]] || die "Usage: bash deploy.sh [--check]"
@@ -24,13 +24,13 @@ fi
 [[ "$project" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || die "Invalid Firebase project ID."
 [[ "$email" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || die "Invalid Google email."
 if [[ "$new" == 1 ]]; then
-  printf 'Target: %s.web.app · Owner: %s\n' "$project" "$email"
+  printf 'Target: %s.web.app\n' "$project"
   read -r -p 'Type the dedicated project ID again to confirm: ' confirm
   [[ "$project" == "$confirm" ]] || die "Cancelled."
 fi
 echo "Building LifeOS for $project.web.app"
 npm ci --no-audit --no-fund
-npm run build
+npm run validate
 firebase_cli(){ npx --yes firebase-tools@16.0.1 "$@"; }
 firebase_cli login
 sed "s/__OWNER_EMAIL__/$email/g" firestore.template.rules > firestore.rules

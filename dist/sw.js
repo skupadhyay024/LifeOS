@@ -1,5 +1,5 @@
-const assets = ["/assets/index-BlHaycYS.js","/assets/index-zmk0F6SJ.css","/assets/pdf-DfwfQPLy.js","/assets/pdf.worker.min-B5Yc7dP4.mjs","/icon-180.png","/icon-192.png","/icon-512.png","/index.html","/manifest.webmanifest","/__/firebase/init.json"];
-const cacheName = "lifeos-shell-" + "6ea113dcf3ff08dd";
+const assets = ["/assets/index-B3Hm2fyS.css","/assets/index-BogJTY1L.js","/assets/pdf-DfwfQPLy.js","/assets/pdf.worker.min-B5Yc7dP4.mjs","/icon-180.png","/icon-192.png","/icon-512.png","/index.html","/manifest.webmanifest","/__/firebase/init.json"];
+const cacheName = "lifeos-shell-" + "834b13e7f5d887bc";
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
